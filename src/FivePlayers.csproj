@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>TrickyTowers5P</AssemblyName>
+    <RootNamespace>TrickyTowers5P</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <DebugType>none</DebugType>
+    <!-- Override on the command line: -p:GameManaged=... -p:BepInExCore=... -->
+    <GameManaged Condition="'$(GameManaged)'==''">D:\Games\SteamLibrary\steamapps\common\Tricky Towers\TrickyTowers_Data\Managed</GameManaged>
+    <BepInExCore Condition="'$(BepInExCore)'==''">D:\Games\SteamLibrary\steamapps\common\Tricky Towers\BepInEx\core</BepInExCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="Assembly-CSharp" HintPath="$(GameManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="Assembly-CSharp-firstpass" HintPath="$(GameManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(GameManaged)\UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.UI" HintPath="$(GameManaged)\UnityEngine.UI.dll" Private="false" />
+    <Reference Include="UnityEngine.Networking" HintPath="$(GameManaged)\UnityEngine.Networking.dll" Private="false" />
+    <Reference Include="BepInEx" HintPath="$(BepInExCore)\BepInEx.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(BepInExCore)\0Harmony.dll" Private="false" />
+  </ItemGroup>
+</Project>

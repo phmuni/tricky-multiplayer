@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+*.dll
+*.exe
+*.zip
+.vs/
+*.user
