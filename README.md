@@ -6,7 +6,7 @@ Raises private online matches (Steam friend invites) in Tricky Towers from 4 to 
 
 1. Close the game.
 2. In Steam: right-click Tricky Towers > Manage > Browse local files.
-3. Extract everything from `TrickyTowers5P.zip` into that folder, next to `TrickyTowers.exe`.
+3. Extract everything from `TrickyTowers5P.zip` ([latest release](https://github.com/phmuni/tricky-multiplayer/releases/latest)) into that folder, next to `TrickyTowers.exe`.
 4. Start the game from Steam. The first start takes a little longer.
 
 To check that it loaded, open `BepInEx\LogOutput.log` and look for `5-player private matches enabled.`
