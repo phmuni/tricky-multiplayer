@@ -13,7 +13,8 @@ To check that it loaded, open `BepInEx\LogOutput.log` and look for `5-player pri
 
 ## Play
 
-Create a private online match and invite the other 4 through Steam. With 5 players in, the countdown starts by itself.
+Create a private online match and invite the other 4 through Steam. With 5 players in, the countdown
+starts by itself. With 2 to 4 players the match starts once everyone is ready, which leaves time for the others to join.
 
 ## Uninstall
 
@@ -21,7 +22,8 @@ Delete `winhttp.dll`, `doorstop_config.ini`, `.doorstop_version`, `changelog.txt
 
 ## Limits
 
-- Every player in a 5-player match needs the same version of the mod.
+- Every player in a 5-player match needs the same version of the mod. The mod does not check this: someone without it
+  can still join a private lobby, and their game will break in a 5-player match.
 - Public matchmaking and local multiplayer keep the original limit of 4.
 - With 5 players each lane is 14 bricks wide instead of 16.
 - In a cup, 5th place earns no medals (3/2/1/0/0).

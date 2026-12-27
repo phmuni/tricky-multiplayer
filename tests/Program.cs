@@ -51,7 +51,7 @@ internal static class Program
                 Check("patch " + type.Name, false, e.ToString());
             }
         }
-        Check("all patch classes found", classes == 9, "found " + classes);
+        Check("all patch classes found", classes == 13, "found " + classes);
 
         Check("cup: ranks 1-4 unchanged", CupScore(1, 2, 3, 4) == vanillaCup && vanillaCup == 6);
         Check("cup: 5th place gives 0", CupScore(5) == 0);

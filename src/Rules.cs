@@ -17,6 +17,9 @@ namespace TrickyTowers5P
         // The wizard floats past the right edge of its lane and is clipped at the screen border without this margin.
         private const float SideMargin = 1.4f;
 
+        /// <summary>Number of towers in the current match.</summary>
+        public static int MatchPlayers;
+
         /// <summary>Public matches stay at 4 so that players without the mod are unaffected.</summary>
         public static int LobbySize(bool privateMatch)
         {

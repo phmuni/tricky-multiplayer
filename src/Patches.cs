@@ -89,48 +89,95 @@ namespace TrickyTowers5P
         }
     }
 
-    /// <summary>The lobby scene has four player slots; clone one and spread the five over the same width.</summary>
+    /// <summary>
+    /// The lobby scene has four player slots. Whether the lobby is private is only known once connected, and it can
+    /// change in the same scene (a host who waits alone may be moved to a public match), so the 5th slot is added and
+    /// removed on every connect.
+    /// </summary>
     [HarmonyPatch(typeof(OnlineLobbyComponent), MethodType.Constructor, typeof(string[]), typeof(Dictionary<int, int>),
         typeof(Dictionary<int, string>), typeof(GameSetupData))]
-    internal static class LobbySlotPatch
+    internal static class LobbySlotTemplatePatch
     {
-        private const string SlotName = "OnlinePlayerSlot";
+        public const string SlotName = "OnlinePlayerSlot";
 
+        public static GameObject Template;
+        public static GameSetupData Setup;
+
+        // Runs before the game fills the slots, so the copy is a clean one. Inactive objects are not found by the game.
         private static void Prefix(GameSetupData gameSetupData)
         {
-            if (gameSetupData.inviteMode != GameSetupData.InviteMode.NONE
-                || Rules.CurrentLobbySize() == Rules.ModdedPlayers)
-            {
-                AddFifthSlot();
-            }
+            Transform last = GameObject.Find(SlotName + Rules.VanillaPlayers).transform;
+            Template = UnityEngine.Object.Instantiate(last.gameObject, last.parent, false);
+            Template.name = SlotName + "Template";
+            Template.SetActive(false);
+            Setup = gameSetupData;
         }
+    }
 
-        public static void AddFifthSlot()
+    [HarmonyPatch(typeof(OnlineLobbyComponent), nameof(OnlineLobbyComponent.SetConnected))]
+    internal static class LobbySlotPatch
+    {
+        private static void Postfix(OnlineLobbyComponent __instance, bool connected,
+            List<OnlinePlayerSlotComponent> ____playerSlots, bool ____allowReady, bool ____locked)
         {
-            if (GameObject.Find(SlotName + Rules.ModdedPlayers) != null)
+            int wanted = Rules.CurrentLobbySize();
+            if (!connected || ____playerSlots.Count == wanted)
             {
                 return;
             }
+            string name = LobbySlotTemplatePatch.SlotName + Rules.ModdedPlayers;
+            if (wanted == Rules.ModdedPlayers)
+            {
+                GameObject template = LobbySlotTemplatePatch.Template;
+                GameObject added = UnityEngine.Object.Instantiate(template, template.transform.parent, false);
+                added.name = name;
+                added.SetActive(true);
+                Arrange(added.transform);
+                var slot = new OnlinePlayerSlotComponent(added, LobbySlotTemplatePatch.Setup);
+                slot.back += (Action)Delegate.CreateDelegate(typeof(Action), __instance,
+                    AccessTools.Method(typeof(OnlineLobbyComponent), "_HandleBack"));
+                slot.allowReady = ____allowReady;
+                slot.locked = ____locked;
+                slot.SetConnected(true);
+                ____playerSlots.Add(slot);
+            }
+            else
+            {
+                OnlinePlayerSlotComponent slot = ____playerSlots[Rules.VanillaPlayers];
+                slot.player = null;
+                slot.Cleanup();
+                ____playerSlots.RemoveAt(Rules.VanillaPlayers);
+                GameObject removed = GameObject.Find(name);
+                removed.SetActive(false);
+                UnityEngine.Object.Destroy(removed);
+                Arrange(null);
+            }
+            AccessTools.Method(typeof(OnlineLobbyComponent), "_UpdateSlots").Invoke(__instance, null);
+        }
+
+        /// <summary>Spreads five slots over the width of the original four, or restores the four.</summary>
+        private static void Arrange(Transform fifth)
+        {
+            const float shrink = (float)Rules.VanillaPlayers / Rules.ModdedPlayers;
             var slots = new List<Transform>();
             for (int i = 1; i <= Rules.VanillaPlayers; i++)
             {
-                slots.Add(GameObject.Find(SlotName + i).transform);
+                slots.Add(GameObject.Find(LobbySlotTemplatePatch.SlotName + i).transform);
             }
-            Transform last = slots[slots.Count - 1];
-            GameObject added = UnityEngine.Object.Instantiate(last.gameObject, last.parent, false);
-            added.name = SlotName + Rules.ModdedPlayers;
             float first = slots[0].localPosition.x;
-            float spacing = (last.localPosition.x - first) / (slots.Count - 1);
-            slots.Add(added.transform);
-
-            const float shrink = (float)Rules.VanillaPlayers / Rules.ModdedPlayers;
+            float spacing = (slots[slots.Count - 1].localPosition.x - first) / (slots.Count - 1);
             float left = first - spacing / 2f;
+            float scale = fifth != null ? shrink : 1f / shrink;
+            if (fifth != null)
+            {
+                slots.Add(fifth);
+            }
             for (int i = 0; i < slots.Count; i++)
             {
                 Vector3 position = slots[i].localPosition;
-                position.x = left + (i + 0.5f) * spacing * shrink;
+                position.x = left + (i + 0.5f) * spacing * scale;
                 slots[i].localPosition = position;
-                slots[i].localScale *= shrink;
+                slots[i].localScale *= scale;
             }
         }
     }
@@ -180,6 +227,54 @@ namespace TrickyTowers5P
                 {
                     new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Rules), nameof(Rules.NameToLayer)))
                 });
+        }
+    }
+
+    [HarmonyPatch(typeof(AbstractGameTypeController), "_SetupGameController")]
+    internal static class MatchSizePatch
+    {
+        private static void Prefix(int gameCount)
+        {
+            Rules.MatchPlayers = gameCount;
+        }
+    }
+
+    /// <summary>The 5th tower's foreground would share depth 90 with the full-screen foregrounds, in undefined order.</summary>
+    [HarmonyPatch(typeof(AbstractGameController), "Init")]
+    internal static class ForegroundDepthPatch
+    {
+        private static void Postfix(int gameIndex, MirrorCamera ____foregroundCamera)
+        {
+            if (gameIndex == Rules.ModdedPlayers - 1)
+            {
+                ____foregroundCamera.depth = CameraDepths.RACE_FOREGROUND - 1;
+            }
+        }
+    }
+
+    /// <summary>Wind is a ray that starts beside the tower. With narrower lanes it would often hit the neighbour first.</summary>
+    [HarmonyPatch(typeof(WindController), nameof(WindController.FixedUpdate))]
+    internal static class WindPatch
+    {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code, MethodBase original)
+        {
+            MethodInfo vanilla = AccessTools.Method(typeof(Physics2D), nameof(Physics2D.Raycast),
+                new[] { typeof(Vector2), typeof(Vector2), typeof(float) });
+            return Il.Replace(code, original, 1,
+                (c, i) => c[i].opcode == OpCodes.Call && Equals(c[i].operand, vanilla),
+                () => new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, AccessTools.Field(typeof(WindController), "_container")),
+                    new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(WindPatch), nameof(Raycast)))
+                });
+        }
+
+        public static RaycastHit2D Raycast(Vector2 origin, Vector2 direction, float distance, GameObject tower)
+        {
+            return Rules.MatchPlayers == Rules.ModdedPlayers
+                ? Physics2D.Raycast(origin, direction, distance, 1 << tower.layer)
+                : Physics2D.Raycast(origin, direction, distance);
         }
     }
 

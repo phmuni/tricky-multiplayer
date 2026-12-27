@@ -113,13 +113,13 @@ namespace TrickyTowers5P.SelfTest
             AudioListener.volume = 0f;
             var patched = Harmony.GetAllPatchedMethods()
                 .Where(m => Harmony.GetPatchInfo(m).Owners.Contains(Plugin.Guid)).ToList();
-            Check("all 13 methods patched in the real game", patched.Count == 13, patched.Count.ToString());
+            Check("all 15 methods patched in the real game", patched.Count == 15, patched.Count.ToString());
             yield return new WaitForSecondsRealtime(1.5f);
 
             // SELFTEST_PART lets two game copies run different halves at the same time.
             string only = Environment.GetEnvironmentVariable("SELFTEST_PART");
             var parts = new List<IEnumerator>();
-            if (only != "modes") parts.AddRange(new[] { Match(), Lobby() });
+            if (only != "modes") parts.AddRange(new[] { Match(), Wind(), LobbyRules(), Lobby() });
             if (only != "ui") parts.Add(Modes());
             foreach (IEnumerator part in parts)
             {
@@ -154,6 +154,10 @@ namespace TrickyTowers5P.SelfTest
                 Logger.LogMessage("camera " + i + " rect=" + cameras[i].rect + " x=" + cameras[i].transform.position.x
                     + " mask=" + cameras[i].cullingMask);
             }
+            float[] foregrounds = Camera.allCameras.Where(c => c.name == "TowerForeGroundCamera")
+                .Select(c => c.depth).ToArray();
+            Check("tower foregrounds are drawn before the full-screen foreground",
+                foregrounds.Length == 5 && foregrounds.Max() < CameraDepths.RACE_FOREGROUND, foregrounds.Max().ToString());
             yield return new WaitForSecondsRealtime(9f);
             yield return Shot("ai-match");
             foreach (AbstractGameController game in games.Values)
@@ -239,6 +243,180 @@ namespace TrickyTowers5P.SelfTest
             }
         }
 
+        /// <summary>An overhanging brick of the left neighbour must not take the wind of a tower in a 5-player match.</summary>
+        private IEnumerator Wind()
+        {
+            const float y = 500f;
+            var own = Box("own", "Tower3", 0f, y);
+            var neighbour = Box("neighbour", "Tower2", -7f, y);
+            yield return new WaitForFixedUpdate();
+            foreach (int players in new[] { 4, 5 })
+            {
+                Rules.MatchPlayers = players;
+                RaycastHit2D hit = (RaycastHit2D)AccessTools.Method(typeof(Plugin).Assembly.GetType(
+                    "TrickyTowers5P.WindPatch"), "Raycast").Invoke(null,
+                    new object[] { new Vector2(-10f, y), Vector2.right, 20f, own });
+                string expected = players == 5 ? "own" : "neighbour";
+                Check("wind with " + players + " players hits " + expected,
+                    hit.collider != null && hit.collider.name == expected);
+            }
+            Destroy(own);
+            Destroy(neighbour);
+        }
+
+        private static GameObject Box(string name, string layer, float x, float y)
+        {
+            var box = new GameObject(name) { layer = LayerMask.NameToLayer(layer) };
+            box.transform.position = new Vector3(x, y);
+            box.AddComponent<BoxCollider2D>();
+            return box;
+        }
+
+        private static bool _private;
+        private static float _timerStarted;
+
+        private static bool FakePrivate(ref bool __result)
+        {
+            __result = _private;
+            return false;
+        }
+
+        private static bool Skip()
+        {
+            return false;
+        }
+
+        private static bool RecordTimer(float time)
+        {
+            _timerStarted = time;
+            return false;
+        }
+
+        /// <summary>Slot count and automatic start for each way into a lobby, without touching Steam.</summary>
+        private IEnumerator LobbyRules()
+        {
+            var harmony = new Harmony("trickytowers.fiveplayers.selftest");
+            harmony.Patch(AccessTools.PropertyGetter(typeof(NetManager), "inPrivateSession"),
+                new HarmonyMethod(typeof(SelfTest), nameof(FakePrivate)));
+            Type controllerType = typeof(OnlineLobbyStateController);
+            harmony.Patch(AccessTools.Method(controllerType, "_SetAutoStartTimer"),
+                new HarmonyMethod(typeof(SelfTest), nameof(RecordTimer)));
+            foreach (string method in new[] { "_UpdateBackPrompt", "_SetAllowReady", "_SetLocked" })
+            {
+                harmony.Patch(AccessTools.Method(controllerType, method),
+                    new HarmonyMethod(typeof(SelfTest), nameof(Skip)));
+            }
+
+            // name, invite mode, flag left by the previous session, real flag once connected, players, slots
+            var cases = new[]
+            {
+                new object[] { "public after a private session", GameSetupData.InviteMode.NONE, true, false, 0, 4 },
+                new object[] { "public, invited by a friend", GameSetupData.InviteMode.INVITEE, false, false, 2, 4 },
+                new object[] { "private host", GameSetupData.InviteMode.INVITER, false, true, 1, 5 },
+                new object[] { "private, invited by a friend", GameSetupData.InviteMode.INVITEE, false, true, 4, 5 },
+                new object[] { "private, back from a match", GameSetupData.InviteMode.INVITEE, true, true, 5, 5 }
+            };
+            foreach (object[] c in cases)
+            {
+                UnityEngine.SceneManagement.SceneManager.LoadScene("OnlineLobby");
+                yield return new WaitForSecondsRealtime(1f);
+                int count = (int)c[4];
+                NetPlayer.players = FakePlayers(count);
+                _private = (bool)c[2];
+                var lobby = NewLobby((GameSetupData.InviteMode)c[1]);
+                List<OnlinePlayerSlotComponent> slots = Slots(lobby);
+                Check("lobby, " + c[0] + ": 4 slots before connecting", slots.Count == 4, slots.Count.ToString());
+                float[] before = SlotPositions();
+                _private = (bool)c[3];
+                lobby.SetConnected(true);
+                Check("lobby, " + c[0] + ": " + c[5] + " slots", slots.Count == (int)c[5]
+                    && SlotPositions().Length == (int)c[5], slots.Count + " / " + SlotPositions().Length);
+                Check("lobby, " + c[0] + ": every player has a slot",
+                    slots.Count(s => s.player != null) == count);
+                Check("lobby, " + c[0] + ": one wizard per player", SlotObjects().Count(
+                    o => o.transform.Find("CharacterPanel/ItemContainer").childCount > 0) == count);
+
+                _private = false;
+                if (count < 5)
+                {
+                    lobby.SetConnected(false);
+                    lobby.SetConnected(true);
+                    float[] after = SlotPositions();
+                    Check("lobby, " + c[0] + ": moved to a public match restores 4 slots", slots.Count == 4
+                        && after.Length == 4 && !after.Where((x, i) => Mathf.Abs(x - before[i]) > 0.01f).Any());
+                }
+                lobby.Cleanup();
+                foreach (NetPlayer player in NetPlayer.players.ToArray()) Destroy(player.gameObject);
+                NetPlayer.players = new List<NetPlayer>();
+            }
+
+            foreach (int count in new[] { 4, 5 })
+            {
+                foreach (bool isPrivate in new[] { false, true })
+                {
+                    if (count == 5 && !isPrivate) continue;
+                    UnityEngine.SceneManagement.SceneManager.LoadScene("OnlineLobby");
+                    yield return new WaitForSecondsRealtime(1f);
+                    NetPlayer.players = FakePlayers(count);
+                    _private = isPrivate;
+                    var lobby = NewLobby(GameSetupData.InviteMode.INVITER);
+                    object controller = System.Runtime.Serialization.FormatterServices
+                        .GetUninitializedObject(controllerType);
+                    AccessTools.Field(controllerType, "_onlineLobbyComponent").SetValue(controller, lobby);
+                    AccessTools.Field(controllerType, "_gameSetup").SetValue(controller,
+                        new GameSetupData { privateGame = isPrivate });
+                    _timerStarted = -1f;
+                    AccessTools.Method(controllerType, "_HandleStatusChange").Invoke(controller, null);
+                    bool waits = isPrivate && count == 4;
+                    Check((isPrivate ? "private" : "public") + " lobby with " + count + " players "
+                        + (waits ? "waits for the 5th" : "starts in 10 s"),
+                        waits ? _timerStarted < 0f : _timerStarted == 10f, _timerStarted.ToString());
+                    lobby.Cleanup();
+                    foreach (NetPlayer player in NetPlayer.players.ToArray()) Destroy(player.gameObject);
+                    NetPlayer.players = new List<NetPlayer>();
+                }
+            }
+            _private = true;
+        }
+
+        private static OnlineLobbyComponent NewLobby(GameSetupData.InviteMode mode)
+        {
+            return new OnlineLobbyComponent(new[] { "KEYBOARD" }, new Dictionary<int, int>(),
+                new Dictionary<int, string>(), new GameSetupData { inviteMode = mode });
+        }
+
+        private static List<OnlinePlayerSlotComponent> Slots(OnlineLobbyComponent lobby)
+        {
+            return (List<OnlinePlayerSlotComponent>)
+                AccessTools.Field(typeof(OnlineLobbyComponent), "_playerSlots").GetValue(lobby);
+        }
+
+        private static GameObject[] SlotObjects()
+        {
+            return Enumerable.Range(1, 6).Select(i => GameObject.Find("OnlinePlayerSlot" + i))
+                .Where(o => o != null).ToArray();
+        }
+
+        private static float[] SlotPositions()
+        {
+            return SlotObjects().Select(o => o.transform.localPosition.x).ToArray();
+        }
+
+        private static List<NetPlayer> FakePlayers(int count)
+        {
+            var players = new List<NetPlayer>();
+            for (int i = 0; i < count; i++)
+            {
+                NetPlayer player = Singleton<ResourceManager>.instance.InstantiateByName("NET_PLAYER_OBJECT")
+                    .GetComponent<NetPlayer>();
+                AccessTools.Field(typeof(NetPlayer), "_username").SetValue(player, "Player " + (i + 1));
+                AccessTools.Field(typeof(NetPlayer), "_wizardId").SetValue(player, i % 4);
+                AccessTools.Field(typeof(NetPlayer), "_brickPackId").SetValue(player, "_DEFAULT_PACK");
+                players.Add(player);
+            }
+            return players;
+        }
+
         private IEnumerator Lobby()
         {
             UnityEngine.SceneManagement.SceneManager.LoadScene("OnlineLobby");
@@ -248,26 +426,14 @@ namespace TrickyTowers5P.SelfTest
             backdrop.clearFlags = CameraClearFlags.SolidColor;
             DontDestroyOnLoad(backdrop.gameObject);
             yield return new WaitForSecondsRealtime(2f);
-            var setup = new GameSetupData { inviteMode = GameSetupData.InviteMode.INVITER, privateGame = true };
-            if (NetPlayer.players == null) NetPlayer.players = new List<NetPlayer>();
-            var lobby = new OnlineLobbyComponent(new[] { "KEYBOARD" }, new Dictionary<int, int>(),
-                new Dictionary<int, string>(), setup);
+            NetPlayer.players = new List<NetPlayer>();
+            var lobby = NewLobby(GameSetupData.InviteMode.INVITER);
             lobby.SetConnected(true);
-            var slots = (List<OnlinePlayerSlotComponent>)
-                AccessTools.Field(typeof(OnlineLobbyComponent), "_playerSlots").GetValue(lobby);
+            List<OnlinePlayerSlotComponent> slots = Slots(lobby);
             Check("lobby has 5 slots", slots.Count == 5, slots.Count.ToString());
 
-            var players = new List<NetPlayer>();
-            for (int i = 0; i < slots.Count; i++)
-            {
-                NetPlayer player = Singleton<ResourceManager>.instance.InstantiateByName("NET_PLAYER_OBJECT")
-                    .GetComponent<NetPlayer>();
-                AccessTools.Field(typeof(NetPlayer), "_username").SetValue(player, "Player " + (i + 1));
-                AccessTools.Field(typeof(NetPlayer), "_wizardId").SetValue(player, i % 4);
-                AccessTools.Field(typeof(NetPlayer), "_brickPackId").SetValue(player, "_DEFAULT_PACK");
-                players.Add(player);
-                if (i < 4) slots[i].player = player;
-            }
+            List<NetPlayer> players = FakePlayers(5);
+            for (int i = 0; i < 4; i++) slots[i].player = players[i];
             yield return new WaitForSecondsRealtime(1.5f);
             yield return Shot("lobby-4-of-5");
             slots[4].player = players[4];
@@ -283,6 +449,14 @@ namespace TrickyTowers5P.SelfTest
             yield return new WaitForSecondsRealtime(3f);
             yield return Shot("results");
             results.Cleanup();
+
+            var mode = Singleton<GameTypeAndModeManager>.instance.GetGameTypeModelByType("MULTIPLAYER_LOCAL")
+                .GetGameModesByWorldAndGameModeType("RACE", "NORMAL")[0];
+            var overview = new GameInfoPopup(mode, startup);
+            overview.Open();
+            yield return new WaitForSecondsRealtime(1f);
+            yield return Shot("overview");
+            overview.Cleanup();
 
             var cup = new Dictionary<string, List<PlayerMatchResult>>();
             for (int i = 0; i < 5; i++)
